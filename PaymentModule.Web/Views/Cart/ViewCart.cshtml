@@ -1,0 +1,314 @@
+﻿@model PaymentModule.Business.Dtos.OutputDtos.UserCartOutputDto
+@{
+    ViewData["Title"] = "Shopping Cart";
+    Layout = "~/Views/Shared/_Layout.cshtml";
+}
+
+<section class="shopping-cart-page">
+    <div class="cart-container">
+        <div class="cart-left">
+            <h2 class="cart-title">Shopping cart</h2>
+
+            @if (Model == null || Model.Items.Count == 0)
+            {
+                <div class="empty-cart">
+                    <h4>Your cart is empty</h4>
+                    <p>Time to start shopping!</p>
+                    <a href="/Home/Index" class="btn btn-primary">Go Shopping</a>
+                </div>
+            }
+            else
+            {
+                <div class="cart-select-all">
+                    <label>
+                        <input type="checkbox" id="selectAll" checked />
+                        <span>Select All</span>
+                    </label>
+                </div>
+
+                @foreach (var item in Model.Items)
+                {
+                    <div class="cart-item" data-id="@item.OrderItemId" data-total="@item.TotalPrice">
+                        <div class="cart-item-checkbox">
+                            <input type="checkbox" class="select-item" checked />
+                        </div>
+                        <img src="@item.Images" alt="@item.Title" class="cart-item-img" />
+                        <div class="cart-item-info">
+                            <p class="cart-item-title">@item.Title</p>
+                            <p class="cart-item-seller">Sold by eBay Seller</p>
+                            <div class="cart-item-actions">
+                                <div class="cart-qty">
+                                    <label>Qty:</label>
+                                    <input type="number" min="1" value="@item.Quantity" data-id="@item.OrderItemId" class="qty-input" />
+                                </div>
+                                <button class="btn-remove" data-id="@item.OrderItemId">Remove</button>
+                            </div>
+                        </div>
+                        <div class="cart-item-price">
+                            <p>$@item.Price.ToString("0.00")</p>
+                            <p class="subtotal">Subtotal: <strong>$@item.TotalPrice.ToString("0.00")</strong></p>
+                        </div>
+                    </div>
+                }
+            }
+        </div>
+
+        <div class="cart-right">
+            <div class="cart-summary-box">
+                <h4>Order Summary</h4>
+                <p>Items Selected: <strong id="item-count">@Model?.Items?.Count</strong></p>
+                <p>Subtotal: <strong id="subtotal-amount">$@Model?.TotalPrice.ToString("0.00")</strong></p>
+                <button class="btn-checkout" id="btnCheckout">Go to checkout</button>
+                <p class="cart-protect">🔒 Purchase protected by eBay Money Back Guarantee</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<script>
+    document.addEventListener("DOMContentLoaded", () => {
+        const subtotalEl = document.querySelector("#subtotal-amount");
+        const itemCountEl = document.querySelector("#item-count");
+        const selectAll = document.querySelector("#selectAll");
+        const checkoutBtn = document.querySelector("#btnCheckout");
+
+        const safeFloat = v => {
+            const n = parseFloat(v);
+            return Number.isFinite(n) ? n : 0;
+        };
+
+        // ==== Recalculate subtotal of selected items ====
+        const updateSummary = () => {
+            let total = 0;
+            let count = 0;
+            document.querySelectorAll(".cart-item").forEach(it => {
+                const cb = it.querySelector(".select-item");
+                if (cb && cb.checked) {
+                    total += safeFloat(it.getAttribute("data-total"));
+                    count++;
+                }
+            });
+            subtotalEl.textContent = `$${total.toFixed(2)}`;
+            itemCountEl.textContent = count;
+        };
+
+        // ==== Select All toggle ====
+        selectAll?.addEventListener("change", e => {
+            const checked = e.target.checked;
+            document.querySelectorAll(".select-item").forEach(cb => cb.checked = checked);
+            updateSummary();
+        });
+
+        // ==== Individual item selection ====
+        document.addEventListener("change", e => {
+            if (e.target.classList.contains("select-item")) {
+                updateSummary();
+                const all = document.querySelectorAll(".select-item").length;
+                const checked = document.querySelectorAll(".select-item:checked").length;
+                selectAll.checked = all === checked;
+            }
+        });
+
+        // ==== Quantity change ====
+        document.querySelectorAll(".qty-input").forEach(inp => {
+            inp.addEventListener("change", async e => {
+                const id = e.target.getAttribute("data-id");
+                let qty = parseInt(e.target.value);
+                if (!Number.isFinite(qty) || qty < 1) qty = 1;
+
+                const res = await fetch('/cart/UpdateItem', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderItemId: id, quantity: qty }),
+                    credentials: 'include'
+                });
+
+                const data = await res.json();
+                if (!data.success) return;
+
+                const itemDiv = e.target.closest(".cart-item");
+                const unitPrice = safeFloat(itemDiv.querySelector(".cart-item-price p").textContent.replace("$", ""));
+                const newSubtotal = data.itemSubtotal > 0 ? data.itemSubtotal : unitPrice * qty;
+
+                itemDiv.setAttribute("data-total", newSubtotal);
+                itemDiv.querySelector(".subtotal strong").textContent = `$${newSubtotal.toFixed(2)}`;
+
+                updateSummary();
+                if (typeof updateCartCount === "function") updateCartCount();
+            });
+        });
+
+        // ==== Remove item ====
+        document.querySelectorAll(".btn-remove").forEach(btn => {
+            btn.addEventListener("click", async e => {
+                const id = e.target.getAttribute("data-id");
+
+                const res = await fetch('/cart/DeleteItem', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderItemId: id }),
+                    credentials: 'include'
+                });
+
+                const data = await res.json();
+                if (!data.success) return;
+
+                const row = document.querySelector(`.cart-item[data-id="${id}"]`);
+                if (row) row.remove();
+
+                updateSummary();
+                if (typeof updateCartCount === "function") updateCartCount();
+
+                if (document.querySelectorAll(".cart-item").length === 0)
+                    location.reload();
+            });
+        });
+
+        // ==== Checkout only selected items ====
+        checkoutBtn.addEventListener("click", () => {
+            const selectedIds = Array.from(document.querySelectorAll(".select-item:checked"))
+                .map(cb => cb.closest(".cart-item").getAttribute("data-id"));
+
+            if (selectedIds.length === 0) {
+                alert("⚠️ Please select at least one item to checkout.");
+                return;
+            }
+
+            // Save selected IDs to session via API
+            fetch('/cart/SetSelectedItems', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(selectedIds),
+                credentials: 'include'
+            }).then(() => {
+                location.href = '/cart/checkout';
+            });
+        });
+
+        updateSummary();
+    });
+</script>
+
+<style>
+    .cart-container {
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+        margin: 40px auto;
+        max-width: 1100px;
+    }
+
+    .cart-left {
+        flex: 2;
+    }
+
+    .cart-right {
+        flex: 1;
+        background: #fafafa;
+        padding: 20px;
+        border-radius: 10px;
+        border: 1px solid #ddd;
+    }
+
+    .cart-select-all {
+        margin-bottom: 15px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .cart-item {
+        display: flex;
+        align-items: center;
+        border-bottom: 1px solid #eee;
+        padding: 12px 0;
+        gap: 15px;
+    }
+
+    .cart-item-checkbox {
+        width: 40px;
+        display: flex;
+        justify-content: center;
+    }
+
+    .select-item {
+        width: 22px;
+        height: 22px;
+        cursor: pointer;
+        accent-color: #0073e6;
+    }
+
+    .cart-item-img {
+        width: 120px;
+        height: 120px;
+        object-fit: cover;
+        border-radius: 10px;
+        border: 1px solid #ddd;
+    }
+
+    .cart-item-info {
+        flex: 1;
+    }
+
+    .cart-item-title {
+        font-weight: 600;
+        font-size: 16px;
+    }
+
+    .cart-item-seller {
+        color: #666;
+        font-size: 14px;
+    }
+
+    .cart-item-actions {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        margin-top: 5px;
+    }
+
+    .qty-input {
+        width: 50px;
+        padding: 4px;
+        text-align: center;
+    }
+
+    .btn-remove {
+        background: none;
+        border: none;
+        color: #0073e6;
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+        .btn-remove:hover {
+            text-decoration: underline;
+        }
+
+    .cart-item-price {
+        text-align: right;
+        width: 120px;
+    }
+
+    .btn-checkout {
+        width: 100%;
+        background: #0064d2;
+        color: white;
+        border: none;
+        border-radius: 30px;
+        padding: 12px 20px;
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+        .btn-checkout:hover {
+            background: #0654ba;
+        }
+
+    .cart-protect {
+        font-size: 13px;
+        color: #666;
+        margin-top: 10px;
+        text-align: center;
+    }
+</style>
